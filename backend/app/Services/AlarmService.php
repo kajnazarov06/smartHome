@@ -108,16 +108,27 @@ class AlarmService
         return ! Alarm::withTrashed()->whereKey($alarm->id)->exists();
     }
 
+    /** Whether a device has alarms at all (clocks do, switch boards don't). */
+    public static function supports(Device $device): bool
+    {
+        return $device->hasCapability('alarm');
+    }
+
     // ---- Synchronisation ------------------------------------------------------------------------
 
     /**
      * Full two-way reconciliation with the clock, holding the device lock.
      * Returns false when another sync holds the lock for longer than `$wait` seconds.
+     * A device without alarms has nothing to sync (true).
      *
      * @throws DeviceException when the clock can't be reached; pending rows stay pending
      */
     public function sync(Device $device, int $wait = 10): bool
     {
+        if (! self::supports($device)) {
+            return true;
+        }
+
         return DeviceLock::run($this->lockKey($device), self::LOCK_TTL, $wait, function () use ($device) {
             $this->reconcile($device);
 

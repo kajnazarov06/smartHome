@@ -25,12 +25,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property DeviceType $type
  * @property string $token Plain device token (decrypted by the cast). Never serialise it.
  * @property list<string> $capabilities
+ * @property int|null $channels relay channels of a switch board (null for other types)
  * @property array{tz?:string,brightness?:int,snooze_min?:int}|null $settings desired settings (with `name`, pushed by DeviceSettingsService)
  * @property SyncStatus $settings_sync_status
  * @property array{code:string,message:string}|null $settings_sync_error
  */
 #[Table(keyType: 'string', incrementing: false)]
-#[Fillable(['id', 'user_id', 'type', 'name', 'token', 'last_ip', 'fw_version', 'mac', 'capabilities', 'settings', 'last_seen_at'])]
+#[Fillable(['id', 'user_id', 'type', 'name', 'token', 'last_ip', 'fw_version', 'mac', 'capabilities', 'channels', 'settings', 'last_seen_at'])]
 #[Hidden(['token'])]
 class Device extends Model
 {
@@ -45,6 +46,7 @@ class Device extends Model
             'type' => DeviceType::class,
             'token' => 'encrypted',
             'capabilities' => 'array',
+            'channels' => 'integer',
             'settings' => 'array',
             'last_seen_at' => 'datetime',
             'settings_sync_status' => SyncStatus::class,
@@ -70,6 +72,12 @@ class Device extends Model
     public function alarms(): HasMany
     {
         return $this->hasMany(Alarm::class)->orderBy('time')->orderBy('id');
+    }
+
+    /** @return HasMany<Light, $this> */
+    public function lights(): HasMany
+    {
+        return $this->hasMany(Light::class)->orderBy('channel');
     }
 
     /** The settings the clock should hold, in the device API shape (`PUT /api/settings`). */

@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-// Fake ESP32 clock station: implements the device local API contract (HTTP + WebSocket)
+// Fake ESP32 device: implements the device local API contract (HTTP + WebSocket)
 // so the backend and UI can be developed without hardware. Zero dependencies.
+// Simulates a clock station (default) or a smart switch board (`--type switch`).
 //
 //   node tools/fake-clock/fake-clock.mjs [--port 8090] [--id clock-f4k3]
+//   node tools/fake-clock/fake-clock.mjs --type switch [--channels 3] [--id switch-f4k3]
 //
-// The pairing code is printed to the console (the real clock shows it on its display).
+// The pairing code is printed to the console (the real clock shows it on its display,
+// a switch board on its setup page).
+// Switch board: simulate someone pressing the wall switch with (no auth, dev only)
+//   POST /dev/toggle/{channel}    e.g. docker exec fake-switch wget -qO- --post-data= http://127.0.0.1/dev/toggle/1
 // No mDNS: add it in the app by IP, or set DISCOVERY_PROBE_SUBNET. When not on port 80,
 // set DEVICE_PORT in backend/.env to the same port.
 
@@ -17,13 +22,18 @@ const arg = (name, fallback) => {
 };
 
 const PORT = Number(arg('port', process.env.PORT ?? 8090));
-const ID = arg('id', process.env.CLOCK_ID ?? 'clock-f4k3');
+const TYPE = arg('type', process.env.DEVICE_TYPE ?? 'clock');
+if (!['clock', 'switch'].includes(TYPE)) throw new Error(`--type must be clock or switch, got ${TYPE}`);
+const IS_SWITCH = TYPE === 'switch';
+const ID = arg('id', process.env.CLOCK_ID ?? `${TYPE}-f4k3`);
+const CHANNELS = IS_SWITCH ? Number(arg('channels', process.env.CHANNELS ?? 2)) : 0;
+if (IS_SWITCH && !(Number.isInteger(CHANNELS) && CHANNELS >= 1 && CHANNELS <= 16)) throw new Error('--channels must be 1..16');
 const API_VERSION = 1;
 const MAX_PAIR_FAILURES = 5; // then pairing is locked for LOCKOUT_MS
 const LOCKOUT_MS = 5 * 60_000;
 
 const state = {
-  name: `ClockStation-${ID.slice(-4).toUpperCase()}`,
+  name: `${IS_SWITCH ? 'SwitchBoard' : 'ClockStation'}-${ID.slice(-4).toUpperCase()}`,
   tz: 'Asia/Ho_Chi_Minh',
   brightness: 70,
   snooze_min: 9,
@@ -36,6 +46,7 @@ const state = {
   temperature: 24 + Math.random() * 2,
   humidity: 55 + Math.random() * 5,
   bootedAt: Date.now(),
+  relays: Array.from({ length: CHANNELS }, () => false), // switch board: relays[channel - 1] = on
 };
 const sockets = new Set();
 
@@ -70,7 +81,19 @@ function nextAlarm() {
   return enabled.length ? enabled.map((a) => a.time).sort()[0] : null;
 }
 
+const channelsState = () => state.relays.map((on, i) => ({ channel: i + 1, on }));
+const pushState = () => broadcast({ type: 'state', ...snapshot() });
+
 function snapshot() {
+  if (IS_SWITCH) {
+    return {
+      time: new Date().toISOString(),
+      tz: state.tz,
+      wifi_rssi: -50 - Math.round(Math.random() * 10),
+      uptime_s: Math.round((Date.now() - state.bootedAt) / 1000),
+      channels: channelsState(),
+    };
+  }
   return {
     time: new Date().toISOString(),
     tz: state.tz,
@@ -90,9 +113,23 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && path === '/api/info') {
     return send(res, 200, {
-      id: ID, type: 'clock', name: state.name, fw: '0.0.0-fake', mac: 'FA:KE:00:00:' + ID.slice(-4, -2) + ':' + ID.slice(-2),
-      paired: state.tokenHash !== null, capabilities: ['temperature', 'humidity', 'alarm', 'clock'],
+      id: ID, type: TYPE, name: state.name, fw: '0.0.0-fake', mac: 'FA:KE:00:00:' + ID.slice(-4, -2) + ':' + ID.slice(-2),
+      paired: state.tokenHash !== null,
+      ...(IS_SWITCH
+        ? { capabilities: ['switch'], channels: CHANNELS }
+        : { capabilities: ['temperature', 'humidity', 'alarm', 'clock'] }),
     });
+  }
+
+  // Dev only: someone pressed the wall switch. The board pushes the new state over the WebSocket.
+  const wall = path.match(/^\/dev\/toggle\/(\d+)$/);
+  if (IS_SWITCH && req.method === 'POST' && wall) {
+    const i = Number(wall[1]) - 1;
+    if (!(i in state.relays)) return send(res, 404, { error: 'no such channel' });
+    state.relays[i] = !state.relays[i];
+    log(`wall switch: channel ${i + 1} ${state.relays[i] ? 'ON' : 'off'}`);
+    pushState();
+    return send(res, 200, { channel: i + 1, on: state.relays[i] });
   }
 
   if (req.method === 'POST' && path === '/api/pair/start') {
@@ -133,15 +170,34 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, {});
   }
   if (req.method === 'GET' && path === '/api/state') return send(res, 200, snapshot());
-  if (req.method === 'GET' && path === '/api/alarms') return send(res, 200, { alarms: state.alarms });
-  if (req.method === 'POST' && path === '/api/alarms') {
+
+  if (IS_SWITCH) {
+    const ch = path.match(/^\/api\/channels\/(\d+)(\/identify)?$/);
+    const i = ch ? Number(ch[1]) - 1 : -1;
+    if (ch && !(i in state.relays)) return send(res, 404, { error: 'no such channel' });
+    if (ch && !ch[2] && req.method === 'PUT') {
+      const body = await readJson(req);
+      if (typeof body?.on !== 'boolean') return send(res, 422, { error: '`on` must be a boolean' });
+      state.relays[i] = body.on;
+      log(`channel ${i + 1} ${body.on ? 'ON' : 'off'}`);
+      pushState();
+      return send(res, 200, { channel: i + 1, on: body.on });
+    }
+    if (ch && ch[2] && req.method === 'POST') {
+      log(`channel ${i + 1} blinking (identify)`);
+      return send(res, 200, {});
+    }
+  }
+
+  if (!IS_SWITCH && req.method === 'GET' && path === '/api/alarms') return send(res, 200, { alarms: state.alarms });
+  if (!IS_SWITCH && req.method === 'POST' && path === '/api/alarms') {
     if (state.alarms.length >= 10) return send(res, 400, { error: 'alarm limit reached' });
     const body = await readJson(req);
     const alarm = { id: state.nextAlarmId++, time: '07:00', days: [], enabled: true, label: null, ...body };
     state.alarms.push(alarm);
     return send(res, 201, alarm);
   }
-  const m = path.match(/^\/api\/alarms\/(\d+)$/);
+  const m = !IS_SWITCH && path.match(/^\/api\/alarms\/(\d+)$/);
   if (m) {
     const alarm = state.alarms.find((a) => a.id === Number(m[1]));
     if (!alarm) return send(res, 404, { error: 'no such alarm' });
@@ -208,9 +264,9 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', drop);
 });
 
-// Sensor simulation: read every 2 s (the real clock: 10 s), push on change of ±0.2 °C / ±1 % or every 60 s.
+// Sensor simulation (clock only): read every 2 s (the real clock: 10 s), push on change of ±0.2 °C / ±1 % or every 60 s.
 let last = { t: -99, h: -99, at: 0 };
-setInterval(() => {
+if (!IS_SWITCH) setInterval(() => {
   state.temperature += (Math.random() - 0.5) * 0.3;
   state.humidity += (Math.random() - 0.5) * 1.2;
   const s = snapshot();
@@ -221,7 +277,7 @@ setInterval(() => {
 }, 2000);
 
 // Ring alarms (minute resolution) so `alarm_ringing` can be tested.
-setInterval(() => {
+if (!IS_SWITCH) setInterval(() => {
   const now = new Date();
   if (now.getSeconds() !== 0) return;
   const hhmm = now.toTimeString().slice(0, 5);
@@ -234,4 +290,4 @@ setInterval(() => {
   }
 }, 1000);
 
-server.listen(PORT, '0.0.0.0', () => log(`fake clock ${ID} listening on :${PORT}`));
+server.listen(PORT, '0.0.0.0', () => log(`fake ${TYPE} ${ID} listening on :${PORT}${IS_SWITCH ? ` (${CHANNELS} channels)` : ''}`));

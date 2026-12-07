@@ -27,7 +27,7 @@ class DeviceClient
 
     // ---- Unauthenticated calls (discovery & pairing) -------------------------------------------
 
-    /** @return array{id:string,type:string,name?:string,fw?:string,mac?:string,paired?:bool,capabilities?:list<string>} */
+    /** @return array{id:string,type:string,name?:string,fw?:string,mac?:string,paired?:bool,capabilities?:list<string>,channels?:int} */
     public function info(string $host): array
     {
         return $this->send($host, null, 'get', '/api/info');
@@ -68,7 +68,7 @@ class DeviceClient
         $this->send($device->last_ip, $device->token, 'post', '/api/unpair');
     }
 
-    /** @return array{time?:string,tz?:string,temperature_c?:float,humidity_pct?:float,wifi_rssi?:int,uptime_s?:int,next_alarm?:mixed} */
+    /** @return array{time?:string,tz?:string,temperature_c?:float,humidity_pct?:float,wifi_rssi?:int,uptime_s?:int,next_alarm?:mixed,channels?:list<array{channel:int,on:bool}>} */
     public function state(Device $device): array
     {
         return $this->send($device->last_ip, $device->token, 'get', '/api/state');
@@ -102,6 +102,22 @@ class DeviceClient
     public function updateSettings(Device $device, array $settings): array
     {
         return $this->send($device->last_ip, $device->token, 'put', '/api/settings', $settings);
+    }
+
+    /**
+     * Switches one relay channel of a switch board.
+     *
+     * @return array{channel?:int,on?:bool}
+     */
+    public function setChannel(Device $device, int $channel, bool $on): array
+    {
+        return $this->send($device->last_ip, $device->token, 'put', "/api/channels/{$channel}", ['on' => $on]);
+    }
+
+    /** Blinks the light on a channel for a few seconds so the user can tell which one it drives. */
+    public function identifyChannel(Device $device, int $channel): void
+    {
+        $this->send($device->last_ip, $device->token, 'post', "/api/channels/{$channel}/identify");
     }
 
     // ---- Internals ----------------------------------------------------------------------------
@@ -184,7 +200,8 @@ class DeviceClient
         }
     }
 
-    private function elapsedMs(int $startedAt): int
+    /** hrtime(true) is a float on 32-bit PHP (e.g. armv7 Termux), an int on 64-bit. */
+    private function elapsedMs(int|float $startedAt): int
     {
         return (int) round((hrtime(true) - $startedAt) / 1_000_000);
     }

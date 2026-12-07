@@ -42,8 +42,8 @@ class SyncAlarms implements ShouldBeUniqueUntilProcessing, ShouldQueue
     public function handle(AlarmService $alarms): void
     {
         $device = Device::query()->find($this->deviceId);
-        if ($device === null) {
-            return;
+        if ($device === null || ! AlarmService::supports($device)) {
+            return; // removed meanwhile, or a device without alarms: nothing to sync or broadcast
         }
 
         try {

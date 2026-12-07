@@ -59,7 +59,8 @@ class SubnetProber
             throw new InvalidArgumentException('Subnet must be between /22 and /32.');
         }
 
-        $mask = $bits === 32 ? 0xFFFFFFFF : (~((1 << (32 - $bits)) - 1)) & 0xFFFFFFFF;
+        // -(2^n) has every bit above the host part set, and stays an int on 32-bit PHP (unlike 0xFFFFFFFF).
+        $mask = -(1 << (32 - $bits));
         $network = ip2long($m[1]) & $mask;
         $size = 1 << (32 - $bits);
 

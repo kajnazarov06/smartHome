@@ -34,6 +34,18 @@ class DeviceFactory extends Factory
         ];
     }
 
+    /** A switch board with `$channels` relays (lights are created separately, as pairing does). */
+    public function switchBoard(int $channels = 2): static
+    {
+        return $this->state(fn () => [
+            'id' => 'switch-'.strtolower(Str::random(4)),
+            'type' => DeviceType::Switch,
+            'name' => 'Switch board',
+            'capabilities' => ['switch'],
+            'channels' => $channels,
+        ]);
+    }
+
     public function offline(): static
     {
         return $this->state(['last_seen_at' => now()->subHour()]);

@@ -20,7 +20,7 @@ device tokens safe). The v2 mobile app will call the same backend API.
 | `backend/` | Laravel 13 app (PHP 8.3+, image runs 8.4): JSON API under `/api`, device listener, discovery, history |
 | `frontend/` | React + Vite SPA (**not built yet**; see "Frontend" below for the contract it must follow) |
 | `firmware/` | ESP32 firmware (**not started**; see "Device local API contract") |
-| `tools/fake-clock/` | Zero-dependency Node simulator of a clock (HTTP API + WebSocket + pairing). Use it instead of hardware |
+| `tools/fake-clock/` | Zero-dependency Node simulator of a clock, or of a light switch board with `--type switch` (HTTP API + WebSocket + pairing). Use it instead of hardware |
 | `docker/` | `php/Dockerfile` (one image for app, worker, reverb), `php/supervisord.conf`, `nginx/default.conf` |
 | `docker-compose.yml` | nginx, app (php-fpm), worker, reverb, db (PostgreSQL 17), frontend (opt-in profile) |
 | `docker-compose.linux.yml` | Linux override: `network_mode: host` for the worker so mDNS works |
@@ -54,7 +54,14 @@ docker logs -f fake-clock     # the pairing code is printed here (the real clock
 It has no mDNS: add it by IP (`POST /api/discovery/probe`) or set `DISCOVERY_PROBE_SUBNET`. Its state lives in
 memory, so a restarted fake clock is unpaired.
 
+**Fake switch board** (lights): same script with `--type switch --channels N` (1–16, default 2). `make fake-switch`
+starts it as the `fake-switch` container; `make fake-switch-toggle ch=1` simulates a press on the wall switch
+(unauthenticated dev-only `POST /dev/toggle/{channel}`), which the board pushes over its WebSocket.
+
 ### Commands
+
+`make help` lists shortcuts for the commands below (`make setup`, `make migrate`, `make test f=PairingTest`,
+`make check`, `make worker-restart`, `make fake-clock`, …). On Linux the Makefile adds `docker-compose.linux.yml`.
 
 Run PHP commands inside the container: `docker compose exec app php artisan …`. Without the stack, use a throwaway
 container: `docker run --rm -v "$PWD/backend":/app -w /app composer:2 php artisan …`
@@ -166,6 +173,18 @@ All endpoints except `/api/info` and pairing require `Authorization: Bearer <dev
 | POST / PUT / DELETE | `/api/alarms[/{id}]` | Returns the alarm with `id` |
 | PUT | `/api/settings` | `{name, tz, brightness, snooze_min}` |
 | WS | `/ws?token=…` | Pushes `{type:"state", …state}` and `{type:"alarm_ringing", id}`. Must answer pings |
+
+Switch boards (`type:"switch"`, one light per relay channel) use the same pairing, auth, `/api/unpair`,
+`/api/settings` and WebSocket, plus:
+
+| Method | Path | Body / response |
+| --- | --- | --- |
+| GET | `/api/info` | As above with `type:"switch"`, `capabilities:["switch"]`, `channels` (relay count, 1–16) |
+| GET | `/api/state` | `{time, tz, wifi_rssi, uptime_s, channels:[{channel, on}]}` (also pushed on every change, incl. the wall switch) |
+| PUT | `/api/channels/{n}` | `{on}` → `{channel, on}`. Unknown channel → 404 |
+| POST | `/api/channels/{n}/identify` | Blinks that light for a few seconds |
+
+No alarm endpoints (404).
 
 mDNS: hostname `clock-XXXX.local`, service `_smartclock._tcp` port 80, TXT `id`, `type=clock`, `fw`, `paired=0|1`.
 

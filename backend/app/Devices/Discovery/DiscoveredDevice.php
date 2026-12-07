@@ -16,6 +16,9 @@ final readonly class DiscoveredDevice
     /** Assumed when a device doesn't announce a type (v1 firmware is always a clock). */
     public const DEFAULT_TYPE = DeviceType::Clock->value;
 
+    /** Most relay channels a switch board may report; anything beyond is treated as untrusted junk. */
+    public const MAX_CHANNELS = 16;
+
     public function __construct(
         public string $id,
         public string $host,
@@ -26,6 +29,7 @@ final readonly class DiscoveredDevice
         public ?string $hostname = null,
         public string $source = 'mdns',
         public ?CarbonImmutable $seenAt = null,
+        public ?int $channels = null,
     ) {}
 
     /** Builds a device from an /api/info response. */
@@ -44,7 +48,16 @@ final readonly class DiscoveredDevice
             paired: filter_var($info['paired'] ?? false, FILTER_VALIDATE_BOOL),
             source: $source,
             seenAt: CarbonImmutable::now(),
+            channels: self::channels($info['channels'] ?? null),
         );
+    }
+
+    /** Relay count a switch board announces (`/api/info` or TXT `channels`); null when absent or out of range. */
+    public static function channels(mixed $value): ?int
+    {
+        $count = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MAX_CHANNELS]]);
+
+        return $count === false ? null : $count;
     }
 
     public function toArray(): array
@@ -59,6 +72,7 @@ final readonly class DiscoveredDevice
             'paired' => $this->paired,
             'hostname' => $this->hostname,
             'source' => $this->source,
+            'channels' => $this->channels,
             'seen_at' => ($this->seenAt ?? CarbonImmutable::now())->toIso8601String(),
         ];
     }
@@ -75,6 +89,7 @@ final readonly class DiscoveredDevice
             hostname: $data['hostname'] ?? null,
             source: $data['source'] ?? 'mdns',
             seenAt: isset($data['seen_at']) ? CarbonImmutable::parse($data['seen_at']) : null,
+            channels: $data['channels'] ?? null,
         );
     }
 }

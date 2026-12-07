@@ -13,6 +13,8 @@ use App\Jobs\SyncDeviceSettings;
 use App\Models\Alarm;
 use App\Models\Device;
 use App\Models\Reading;
+use App\Services\AlarmService;
+use App\Services\LightService;
 use App\Support\SafeBroadcast;
 use Illuminate\Contracts\Bus\Dispatcher as Bus;
 use Illuminate\Support\Facades\Log;
@@ -38,6 +40,7 @@ class DeviceEventHandler
 
     public function __construct(
         private readonly DeviceStateStore $store,
+        private readonly LightService $lights,
         private readonly Bus $bus,
     ) {}
 
@@ -62,6 +65,7 @@ class DeviceEventHandler
         $this->touch($device);
         $state = $this->store->put($device->id, $state);
         $this->recordReadingIfDue($device, $state);
+        $this->lights->applyState($device, $state); // switch boards, incl. the wall switch; no-op for other types
         SafeBroadcast::dispatch(new DeviceStateUpdated($device->user_id, $device->id, $state));
     }
 
@@ -148,7 +152,7 @@ class DeviceEventHandler
     private function queueSync(Device $device): void
     {
         $jobs = [new SyncDeviceSettings($device->id)];
-        if ($device->hasCapability('alarm')) {
+        if (AlarmService::supports($device)) { // the job would no-op; don't queue it for every switch board
             $jobs[] = new SyncAlarms($device->id);
         }
 

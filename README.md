@@ -57,6 +57,9 @@ docker logs -f fake-clock                                                       
 The fake clock has no mDNS: add it by IP in the app (or set `DISCOVERY_PROBE_SUBNET`). Its state is in memory, so a
 restarted fake clock is unpaired.
 
+The same script simulates a light switch board: `make fake-switch` (or add `--type switch --channels 3` to the
+command above). `make fake-switch-toggle ch=1` simulates someone pressing the wall switch.
+
 ### Useful commands
 
 ```bash

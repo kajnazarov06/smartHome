@@ -112,6 +112,7 @@ class MdnsBrowser
                 hostname: $hostname,
                 source: 'mdns',
                 seenAt: CarbonImmutable::now(),
+                channels: DiscoveredDevice::channels($txt['channels'] ?? null),
             );
         }
 

@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\AlarmController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DeviceController;
 use App\Http\Controllers\Api\DiscoveryController;
+use App\Http\Controllers\Api\LightController;
 use App\Http\Controllers\Api\PairingController;
 use App\Http\Controllers\Api\ReadingController;
 use Illuminate\Support\Facades\Route;
@@ -49,5 +50,13 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('alarms', [AlarmController::class, 'store']);
         Route::put('alarms/{alarm}', [AlarmController::class, 'update'])->whereNumber('alarm');
         Route::delete('alarms/{alarm}', [AlarmController::class, 'destroy'])->whereNumber('alarm');
+    });
+
+    // Lights: the channels of the user's switch boards (owner only; others answer 404)
+    Route::get('lights', [LightController::class, 'index']);
+    Route::post('lights/off', [LightController::class, 'allOff']);
+    Route::middleware('can:manage,light')->prefix('lights/{light}')->whereNumber('light')->group(function () {
+        Route::patch('/', [LightController::class, 'update']);
+        Route::post('identify', [LightController::class, 'identify']);
     });
 });

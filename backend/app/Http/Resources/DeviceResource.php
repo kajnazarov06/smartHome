@@ -10,8 +10,8 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
- * Generic device shape: the UI renders a card from `type` + `capabilities`, so a new
- * device type (plug, light, sensor) needs no new endpoint or table.
+ * Generic device shape: the UI renders a card from `type` + `capabilities`.
+ * A switch board's lights are served separately by `/api/lights`.
  *
  * @mixin Device
  */
@@ -27,6 +27,7 @@ class DeviceResource extends JsonResource
             'type_label' => $this->type->label(),
             'name' => $this->name,
             'capabilities' => $this->capabilities ?? [],
+            'channels' => $this->channels, // switch boards: relay count (one light each); null otherwise
             'fw_version' => $this->fw_version,
             'mac' => $this->mac,
             'last_ip' => $this->last_ip,
