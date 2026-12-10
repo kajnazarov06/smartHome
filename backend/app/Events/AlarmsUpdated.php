@@ -8,16 +8,15 @@ use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 
 /**
- * A background sync finished for a device (Echo: `.alarms.updated` on `users.{id}`).
+ * A background sync finished for a device (Echo: `.alarms.updated` on `users.{id}` of everyone who can see the device).
  * Carries the full list (at most 10 alarms) with each alarm's `sync_status`.
  */
 class AlarmsUpdated implements ShouldBroadcastNow
 {
-    use BroadcastsToUser, Dispatchable;
+    use BroadcastsToDeviceViewers, Dispatchable;
 
     /** @param list<array> $alarms AlarmResource arrays */
     public function __construct(
-        public readonly int $userId,
         public readonly string $deviceId,
         public readonly array $alarms,
     ) {}

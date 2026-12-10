@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\Invitation;
 use App\Models\Reading;
 use Illuminate\Support\Facades\Schedule;
 
@@ -16,5 +17,5 @@ Schedule::command('alarms:sync')->everyMinute()->withoutOverlapping();
 // Pushes settings (name, tz, brightness, snooze) saved while a clock was unreachable.
 Schedule::command('settings:sync')->everyMinute()->withoutOverlapping();
 
-// History retention (smarthome.history.retention_days, default 30).
-Schedule::command('model:prune', ['--model' => [Reading::class]])->daily();
+// History retention (smarthome.history.retention_days, default 30) and old invitations.
+Schedule::command('model:prune', ['--model' => [Reading::class, Invitation::class]])->daily();

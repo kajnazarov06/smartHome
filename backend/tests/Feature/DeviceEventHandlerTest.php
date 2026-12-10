@@ -39,7 +39,7 @@ class DeviceEventHandlerTest extends TestCase
         $this->assertSame(24.2, app(DeviceStateStore::class)->get($device->id)['temperature_c']);
         $this->assertTrue($device->fresh()->isOnline());
         $this->assertSame(1, Reading::query()->count());
-        Event::assertDispatched(DeviceStateUpdated::class, fn ($e) => $e->deviceId === $device->id && $e->userId === $device->user_id);
+        Event::assertDispatched(DeviceStateUpdated::class, fn ($e) => $e->deviceId === $device->id);
         Event::assertDispatched(DeviceStatusChanged::class, fn ($e) => $e->online === true);
     }
 

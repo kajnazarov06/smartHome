@@ -12,13 +12,13 @@ use Illuminate\Foundation\Events\Dispatchable;
 /** A background settings push finished (Echo: `.device.settings` on `users.{id}`). */
 class DeviceSettingsUpdated implements ShouldBroadcastNow
 {
-    use BroadcastsToUser, Dispatchable;
+    use BroadcastsToDeviceViewers, Dispatchable;
 
-    public readonly int $userId;
+    public readonly string $deviceId;
 
     public function __construct(public readonly Device $device)
     {
-        $this->userId = $device->user_id;
+        $this->deviceId = $device->id;
     }
 
     public function broadcastAs(): string

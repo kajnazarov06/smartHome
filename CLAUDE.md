@@ -95,7 +95,9 @@ container: `docker run --rm -v "$PWD/backend":/app -w /app composer:2 php artisa
 | Offline-first settings/rename: same flow (`SyncDeviceSettings` job, `settings:sync`) | `app/Services/DeviceSettingsService.php`, `app/Jobs/SyncDeviceSettings.php` |
 | Per-device push lock shared by both services (web + worker) | `app/Devices/DeviceLock.php` |
 | History down-sampling (24 h → 5 min buckets, 7 d → 30 min) | `app/Services/ReadingHistory.php` |
-| Broadcast events (`users.{id}` private channel) | `app/Events/*`, `routes/channels.php` |
+| Broadcast events (`users.{id}` private channel; device events go to everyone who can view the device) | `app/Events/*`, `routes/channels.php` |
+| Roles & permissions: owner/member (`Role`), per-device `DevicePermission`, policies, `can:owner` gate | `app/Enums/Role.php`, `app/Enums/DevicePermission.php`, `app/Services/DeviceAccess.php` (the one access rule: lists, policies, broadcast recipients), `app/Policies/*` |
+| Sign-up (owner once, then members by invitation), invitation links, member management | `app/Services/RegistrationService.php`, `InvitationService.php`, `MemberService.php` |
 | Routes | `routes/api.php` (API), `routes/console.php` (schedule) |
 | Device types (`DeviceType` backed enum, cast on `Device::$type`) | `app/Enums/DeviceType.php` |
 | Settings | `config/smarthome.php` (all tunables, env-driven) |
@@ -112,8 +114,10 @@ container: `docker run --rm -v "$PWD/backend":/app -w /app composer:2 php artisa
 
 | Table | Notes |
 | --- | --- |
-| `users` | `username` **or** `email` (both nullable, unique; at least one required), bcrypt password |
-| `devices` | PK = the device's own ID (string). `token` uses the `encrypted` cast and is `#[Hidden]`. `type` is a string column cast to `App\Enums\DeviceType` (a new type = a new enum case, no migration). `type` + `capabilities` (JSON) drive the UI generically. `name` + `settings` JSON `{tz, brightness, snooze_min}` = the user's desired settings (**DB first**, like alarms): `settings_sync_status` (`SyncStatus`) / `settings_sync_error` / `settings_synced_at`, `settings_revision` guards sync writes. The whole state is pushed on each sync |
+| `users` | `username` **or** `email` (both nullable, unique; at least one required), bcrypt password. `role` (`App\Enums\Role`): exactly one `owner` (the first account), every other account a `member`. Set with `forceFill` only, never mass-assigned |
+| `device_grants` | A member's permissions: one row per (user, device, `DevicePermission`). `view` is always stored alongside any other permission. Owners have no rows (they hold everything) |
+| `invitations` | Single-use member sign-up links: `token_hash` (sha256; the token itself is never stored), `label`, `invited_by`, `expires_at` (`INVITATION_TTL_MINUTES`, 24 h), `accepted_at`/`accepted_by`. Pruned 30 days after expiry |
+| `devices` | PK = the device's own ID (string). `user_id` = who paired it (always the owner; access is decided by role + `device_grants`, not by `user_id`). `token` uses the `encrypted` cast and is `#[Hidden]`. `type` is a string column cast to `App\Enums\DeviceType` (a new type = a new enum case, no migration). `type` + `capabilities` (JSON) drive the UI generically. `name` + `settings` JSON `{tz, brightness, snooze_min}` = the user's desired settings (**DB first**, like alarms): `settings_sync_status` (`SyncStatus`) / `settings_sync_error` / `settings_synced_at`, `settings_revision` guards sync writes. The whole state is pushed on each sync |
 | `readings` | One row per device per ≥60 s (written by the listener). Pruned after 30 days (`MassPrunable`) |
 | `alarms` | The user's alarms (**the DB is the source of truth for user changes**). `id` is the API ID, `device_alarm_id` the clock's (null until it accepted the alarm). `sync_status` (`App\Enums\SyncStatus`): `synced` / `pending` (not on the clock yet) / `failed` (clock refused; `sync_error {code, message}`). Soft-deleted = delete not confirmed by the clock. `revision` is bumped on every user change; sync writes are conditional on it. Conflicts: pending rows win over the clock, synced rows follow the clock (picks up changes made on the clock itself) |
 
@@ -128,34 +132,51 @@ must come from a `SANCTUM_STATEFUL_DOMAINS` origin. Unauthenticated → 401. Bea
 deferred to v2 (the `HasApiTokens` trait and the `personal_access_tokens` table are already in place).
 For `curl` testing, send `Origin: http://localhost` and handle the XSRF cookie, or use feature tests.
 
+**Roles.** The first account is the **owner**; once it exists, public sign-up is closed. Further accounts are
+**members**, created only through a single-use, expiring invitation link from the owner (same `POST /auth/register`
+body plus `invitation`). The owner can do everything. Members see only the devices granted to them, per
+`DevicePermission`: `view` (device, state, history, alarms, lights; implied by the others), `control` (switch and
+identify lights), `alarms` (create/change/delete alarms), `settings` (rename, device settings, light name/room).
+Owner-only (`can:owner`, not grantable): discovery, pairing, unpairing, invitations, members. A device the member
+can't view → **404**; a visible device without the needed permission → **403**. Policy abilities are the permission
+values (`can:control,device`). Every device in `GET /devices` carries the caller's `permissions`.
+
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/auth/status` | `{has_users, registration_open}`: sign-up vs sign-in screen on first launch (public) |
-| POST | `/auth/register` | `{username? , email?, password, password_confirmation}`; signs the browser in |
+| GET | `/auth/status` | `{has_users, has_owner, registration_open}`: owner sign-up vs sign-in on first launch (public). `registration_open` = no owner yet |
+| POST | `/auth/register` | `{username? , email?, password, password_confirmation, invitation?}`; signs the browser in. No owner yet → creates the owner. Otherwise `invitation` (the link token) is required: creates a member; 403 `registration_closed` without one, 422 `invitation_invalid` (validation error on `invitation`) when unknown/expired/used |
+| GET | `/auth/invitations/{token}` | Public: `{invited_by, expires_at}` for the sign-up page; 404 `invitation_invalid`. `throttle:invitation_lookup` |
 | POST | `/auth/login` | `{login (email or username), password, remember?}`. 400 outside the web UI origin. 5 tries/min |
 | POST | `/auth/logout` | Ends the session |
 | GET | `/user` | Current user |
-| GET | `/discovery` | Unpaired devices seen recently + `scanned_at`. `type` is the raw announced string, `supported` says whether it maps to a `DeviceType` |
+| GET | `/invitations` | Owner: pending links `{id, label, expires_at}` |
+| POST | `/invitations` | Owner: `{label?}` → 201 with `token` and `url` (shown **only here**) |
+| DELETE | `/invitations/{id}` | Owner: revoke a link |
+| GET | `/members` | Owner: members with `devices: [{device_id, permissions}]` |
+| PUT | `/members/{id}/devices/{deviceId}` | Owner: `{permissions: [view\|control\|alarms\|settings]}` replaces the member's set on that device (`view` added automatically; `[]` revokes) |
+| DELETE | `/members/{id}` | Owner: deletes the member, their grants, sessions and tokens. The owner is not a `{member}` (404) |
+| GET | `/discovery` | Owner only (as are all discovery and pairing endpoints). Unpaired devices seen recently + `scanned_at`. `type` is the raw announced string, `supported` says whether it maps to a `DeviceType` |
 | POST | `/discovery/scan` | `{subnet?}` → 202; queued on the worker; result via `.discovery.finished` broadcast |
 | POST | `/discovery/probe` | `{host}`: manual add by IP |
 | POST | `/pairing/start` | `{host}`: clock shows a 6-digit code for 120 s. 422 `unsupported_device_type` if `/api/info` reports an unknown `type` |
 | POST | `/pairing/confirm` | `{host, code, name?}` → 201 device. The type is checked before the code is sent, so an unsupported device never gets a token. 422 `invalid_pairing_code` (+`attempts_left`), 429 `pairing_locked` (+`Retry-After`) |
-| GET | `/devices` | The user's devices with `online`, `state`, `next_alarm` |
-| GET/PATCH/DELETE | `/devices/{id}` | PATCH `{name}` (same flow as settings: 200 / 202 pending / 422 refused). DELETE unpairs the clock first; 503 if unreachable unless `?force=1` |
+| GET | `/devices` | Devices the user may view (owner: all) with `online`, `state`, `next_alarm`, `permissions` |
+| GET/PATCH/DELETE | `/devices/{id}` | PATCH `{name}` (`settings`; same flow as settings: 200 / 202 pending / 422 refused). DELETE (owner only) unpairs the clock first; 503 if unreachable unless `?force=1` |
 | GET | `/devices/{id}/state` | Live fetch from the device |
-| PUT | `/devices/{id}/settings` | `{name?, tz? (IANA), brightness? 0–100, snooze_min? 1–30}`. 200 = the clock has it; **202 = saved, `settings_sync_status: pending`**, pushed when the clock is back; a refusal is rolled back (422 `device_rejected`) |
+| PUT | `/devices/{id}/settings` | Needs `settings`. `{name?, tz? (IANA), brightness? 0–100, snooze_min? 1–30}`. 200 = the clock has it; **202 = saved, `settings_sync_status: pending`**, pushed when the clock is back; a refusal is rolled back (422 `device_rejected`) |
 | GET | `/devices/{id}/readings?range=24h\|7d` | Bucketed `{points:[{ts, temperature_c, humidity_pct}]}` |
-| GET/POST | `/devices/{id}/alarms` | GET reconciles with the clock when it is online; `meta.stale=true` = the clock could not be asked. POST `{time "HH:MM", days [1..7] (ISO, 1=Mon; [] = one-shot), enabled?, label?, snooze_min?, sound?, volume?}`; max 10. Each alarm has `sync_status`, `sync_error`, `synced_at` |
+| GET/POST | `/devices/{id}/alarms` | Writes need `alarms`. GET reconciles with the clock when it is online; `meta.stale=true` = the clock could not be asked. POST `{time "HH:MM", days [1..7] (ISO, 1=Mon; [] = one-shot), enabled?, label?, snooze_min?, sound?, volume?}`; max 10. Each alarm has `sync_status`, `sync_error`, `synced_at` |
 | PUT/DELETE | `/devices/{id}/alarms/{alarmId}` | Partial update / delete. Writes: 200/201/204 = the clock has it; **202 = saved, `pending`**, pushed when the clock is back; a clock refusal is rolled back and returned (422 `device_rejected`) |
 | POST | `/broadcasting/auth` | Echo private-channel auth |
 
-Other users' devices return **404** (not 403). Device failures return `{message, code}` with `code` one of
+Devices a member wasn't granted return **404** (not 403); a missing permission on a visible device returns 403. Device failures return `{message, code}` with `code` one of
 `device_unreachable` (503), `device_unauthorized` (502: stored token rejected), `device_rejected` (422),
 `device_not_found` (404), `pairing_locked` (429, pairing endpoints only), `device_rate_limited` (429, any other endpoint), `unsupported_device_type` (422), `device_error` (502). Devices include `type` and `type_label`.
 
 **Broadcasts** on `private-users.{userId}` (Echo: `Echo.private(`users.${id}`).listen('.device.state', …)`):
 `.device.state {device_id, state}`, `.device.status {device_id, online, last_seen_at}`,
-`.alarm.ringing {device_id, alarm_id}` (API alarm ID, null if unknown), `.alarms.updated {device_id, alarms}` (after a background sync), `.device.settings {device_id, name, settings, settings_sync_status, settings_sync_error, settings_synced_at}` (after a background settings push), `.discovery.finished {devices}`. Note the leading dot (custom `broadcastAs`).
+`.alarm.ringing {device_id, alarm_id}` (API alarm ID, null if unknown), `.alarms.updated {device_id, alarms}` (after a background sync), `.device.settings {device_id, name, settings, settings_sync_status, settings_sync_error, settings_synced_at}` (after a background settings push), `.discovery.finished {devices}`, `.device.permissions {device_id, permissions}` (to a member whose grants changed; `[]` = drop the device). Note the leading dot (custom `broadcastAs`).
+Device events (state, status, alarms, settings, lights) go to every user who can view the device (`BroadcastsToDeviceViewers`, resolved at broadcast time).
 
 ## Device local API contract (ESP32, port 80)
 
@@ -210,6 +231,10 @@ weekdays; `tz` is an IANA name (the firmware maps it to a POSIX TZ string); the 
   listener queues `SyncDeviceSettings` on every online transition. Refusals in the background mark the device's
   settings `failed` until the user changes them again.
 - Login accepts a username or an email.
+- **Roles replace `SMARTHOME_REGISTRATION`.** One owner (the first account, created under a cache lock so two
+  simultaneous first sign-ups can't both win); members join only via the owner's invitation link (claimed with a
+  conditional update, so one link = one account). Existing installs: the migration makes the oldest account the
+  owner, moves every device to it and gives each other account all permissions on the devices it had paired.
 
 ## Best practices for this stack
 
@@ -229,10 +254,12 @@ weekdays; `tz` is an IANA name (the firmware maps it to a POSIX TZ string); the 
 - Constructor injection with `readonly` promoted properties; `final readonly` DTOs (see `DiscoveredDevice`).
 - Validate in FormRequests (`app/Http/Requests`); return API Resources (`app/Http/Resources`), never raw models.
   Sensitive columns get `#[Hidden]` **and** never appear in a Resource.
-- Authorize with policies (`DevicePolicy`, `can:manage,device` on the route group). Don't scope by hand in
-  controllers.
+- Authorize with policies (`DevicePolicy` / `LightPolicy`, `can:view,device` on the route group plus
+  `can:<permission>,device` per write route; `can:owner` for home-wide actions). List queries go through
+  `DeviceAccess::devicesWith($user, $permission)`. Don't scope by `user_id` by hand: `devices.user_id` is not the access rule.
 - Keep controllers thin. Device I/O goes through `DeviceClient` only; business logic goes in `app/Services`.
-- Throw a `DeviceException` subclass for device problems and let `bootstrap/app.php` render it. Don't catch and
+- Throw a `DeviceException` subclass for device problems (`App\Exceptions\*` for account problems) and let
+  `bootstrap/app.php` render it; services never `abort()` or build HTTP/validation errors. Don't catch and
   re-shape errors in controllers unless the outcome differs (e.g. `force` delete).
 - `Model::shouldBeStrict()` is on outside production: eager-load relations, don't rely on lazy loading.
 - Keep queries portable across SQLite (tests), PostgreSQL (docker) and MySQL. No vendor-specific SQL; aggregate in
@@ -280,6 +307,8 @@ weekdays; `tz` is an IANA name (the firmware maps it to a POSIX TZ string); the 
   unreadable**: every device would need re-pairing. Never log or return a token.
 - Device addresses from users are validated by `App\Rules\LanHost` (private/link-local IPs or `*.local` only), so
   the proxy can't be pointed at the internet.
+- Invitation tokens are 48 random chars, stored only as sha256, single-use, expiring (24 h). `role` is never
+  mass-assignable. A member can't reach pairing, discovery, unpairing, invitations or members.
 - Pairing needs physical presence (code on the display). The device enforces the 5 tries / 5 min lockout; the
   backend adds `throttle:pairing` (10/min/user) and throttles login (5/min per login + IP). All API rate
   limits live in `config/smarthome.php` `rate_limits` (named limiters in `AppServiceProvider`).
@@ -294,7 +323,10 @@ weekdays; `tz` is an IANA name (the firmware maps it to a POSIX TZ string); the 
   `/sanctum/csrf-cookie` before login/register.
 - Live data: Echo events update the TanStack Query cache (`queryClient.setQueryData(['devices'], …)`). Don't refetch
   on every push. Fall back to polling `GET /api/devices` if the socket is down.
-- Render device cards from `type` + `capabilities`, not hard-coded per device type.
+- Render device cards from `type` + `capabilities`, not hard-coded per device type, and hide actions the
+  device's `permissions` don't include (the API enforces them anyway). Show owner-only screens (add device,
+  invitations, members) only when `user.role === 'owner'`. The invitation URL points at the `/invite/{token}` route
+  (`INVITATION_URL`): it calls `GET /api/auth/invitations/{token}`, then the normal sign-up with `invitation`.
 - Handle `code` values from API errors (offline device, invalid pairing code with `attempts_left`, `pairing_locked`
   with `retry_after`). Alarms stay editable while the clock is offline: show each alarm's `sync_status` and the device's `settings_sync_status` (pending =
   "waiting for the clock", failed = `sync_error.message`) and apply `.alarms.updated` / `.device.settings` to the cache.

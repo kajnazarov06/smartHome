@@ -74,6 +74,16 @@ class Device extends Model
         return $this->hasMany(Alarm::class)->orderBy('time')->orderBy('id');
     }
 
+    /**
+     * Members' permissions on this device (owners need none).
+     *
+     * @return HasMany<DeviceGrant, $this>
+     */
+    public function grants(): HasMany
+    {
+        return $this->hasMany(DeviceGrant::class);
+    }
+
     /** @return HasMany<Light, $this> */
     public function lights(): HasMany
     {

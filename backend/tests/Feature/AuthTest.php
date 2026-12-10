@@ -17,11 +17,12 @@ class AuthTest extends TestCase
 
     public function test_status_reports_first_launch(): void
     {
-        $this->getJson('/api/auth/status')->assertOk()->assertJson(['has_users' => false, 'registration_open' => true]);
+        $this->getJson('/api/auth/status')->assertOk()
+            ->assertJson(['has_users' => false, 'has_owner' => false, 'registration_open' => true]);
 
         User::factory()->create();
 
-        $this->getJson('/api/auth/status')->assertJson(['has_users' => true]);
+        $this->getJson('/api/auth/status')->assertJson(['has_users' => true, 'has_owner' => true, 'registration_open' => false]);
     }
 
     public function test_user_can_register_with_email_and_is_signed_in(): void
@@ -30,7 +31,7 @@ class AuthTest extends TestCase
             'email' => 'me@example.com',
             'password' => 'secret-password',
             'password_confirmation' => 'secret-password',
-        ])->assertCreated()->assertJsonPath('data.email', 'me@example.com');
+        ])->assertCreated()->assertJsonPath('data.email', 'me@example.com')->assertJsonPath('data.role', 'owner');
 
         $this->withHeaders($this->spa)->getJson('/api/user')->assertOk()->assertJsonPath('data.email', 'me@example.com');
     }
@@ -42,13 +43,25 @@ class AuthTest extends TestCase
             ->assertJsonValidationErrors(['username', 'email']);
     }
 
-    public function test_first_user_mode_closes_registration_after_first_account(): void
+    public function test_first_account_is_the_owner_and_public_registration_then_closes(): void
     {
-        config(['smarthome.registration' => 'first_user']);
-        User::factory()->create();
+        $this->postJson('/api/auth/register', [
+            'username' => 'first', 'password' => 'secret-password', 'password_confirmation' => 'secret-password',
+        ])->assertCreated()->assertJsonPath('data.role', 'owner');
 
         $this->postJson('/api/auth/register', [
             'username' => 'second', 'password' => 'secret-password', 'password_confirmation' => 'secret-password',
+        ])->assertForbidden()->assertJsonPath('code', 'registration_closed');
+
+        $this->assertSame(1, User::query()->count());
+    }
+
+    public function test_role_cannot_be_chosen_at_registration(): void
+    {
+        User::factory()->create();
+
+        $this->postJson('/api/auth/register', [
+            'username' => 'sneaky', 'role' => 'owner', 'password' => 'secret-password', 'password_confirmation' => 'secret-password',
         ])->assertForbidden();
     }
 

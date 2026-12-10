@@ -56,7 +56,6 @@ class SyncAlarms implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         // Also after a failure: rows may have become `failed`.
         SafeBroadcast::dispatch(new AlarmsUpdated(
-            $device->user_id,
             $device->id,
             AlarmResource::collection($device->alarms()->get())->resolve(),
         ));

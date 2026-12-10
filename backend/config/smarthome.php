@@ -3,26 +3,32 @@
 declare(strict_types=1);
 
 // A positive whole number from the env, or the default (an empty or invalid value must not disable a limit).
-$perMinute = fn (string $key, int $default): int => filter_var(env($key), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: $default;
+$positiveInt = fn (string $key, int $default): int => filter_var(env($key), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: $default;
 
 return [
 
     /*
-    | Who may create an account: "open" (anyone who can reach the backend),
-    | "first_user" (only while no account exists) or "closed".
+    | Accounts: the first one is the owner; later ones are members who sign up through a
+    | single-use invitation link created by the owner. {token} is replaced in `url` (a frontend route).
     */
-    'registration' => env('SMARTHOME_REGISTRATION', 'open'),
+    'invitations' => [
+        'ttl_minutes' => $positiveInt('INVITATION_TTL_MINUTES', 1440),
+        'url' => env('INVITATION_URL', rtrim((string) env('APP_URL', 'http://localhost:8080'), '/').'/invite/{token}'),
+        // Used or expired invitations are deleted this many days after expiry (model:prune).
+        'retention_days' => $positiveInt('INVITATION_RETENTION_DAYS', 30),
+    ],
 
     /*
     | Requests per minute. Login is per login name + IP; the others per user (or IP when signed out).
     | Pairing sits on top of the clock's own 5-tries / 5-minute lockout.
     */
     'rate_limits' => [
-        'login' => $perMinute('RATE_LIMIT_LOGIN', 5),
-        'register' => $perMinute('RATE_LIMIT_REGISTER', 10),
-        'pairing' => $perMinute('RATE_LIMIT_PAIRING', 10),
-        'discovery_scan' => $perMinute('RATE_LIMIT_DISCOVERY_SCAN', 10),
-        'discovery_probe' => $perMinute('RATE_LIMIT_DISCOVERY_PROBE', 30),
+        'login' => $positiveInt('RATE_LIMIT_LOGIN', 5),
+        'register' => $positiveInt('RATE_LIMIT_REGISTER', 10),
+        'invitation_lookup' => $positiveInt('RATE_LIMIT_INVITATION_LOOKUP', 20),
+        'pairing' => $positiveInt('RATE_LIMIT_PAIRING', 10),
+        'discovery_scan' => $positiveInt('RATE_LIMIT_DISCOVERY_SCAN', 10),
+        'discovery_probe' => $positiveInt('RATE_LIMIT_DISCOVERY_PROBE', 30),
     ],
 
     'device' => [

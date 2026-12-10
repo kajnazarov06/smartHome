@@ -15,14 +15,17 @@ use Illuminate\Foundation\Events\Dispatchable;
  */
 class LightStateUpdated implements ShouldBroadcastNow
 {
-    use BroadcastsToUser, Dispatchable;
+    use BroadcastsToDeviceViewers, Dispatchable;
 
     /** @var array{id:int,device_id:string,channel:int,name:string,room:?string,on:bool} */
     public readonly array $light;
 
-    public function __construct(public readonly int $userId, Light $light)
+    public readonly string $deviceId;
+
+    public function __construct(Light $light)
     {
         $this->light = LightResource::make($light)->resolve();
+        $this->deviceId = $light->device_id;
     }
 
     public function broadcastAs(): string

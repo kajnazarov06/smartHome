@@ -16,17 +16,19 @@ class DeviceTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_index_lists_only_own_devices_with_live_state(): void
+    public function test_index_lists_a_members_granted_devices_with_live_state(): void
     {
-        $user = User::factory()->create();
-        $mine = Device::factory()->for($user)->create(['id' => 'clock-0001']);
+        $member = User::factory()->member()->create();
+        $mine = Device::factory()->create(['id' => 'clock-0001']);
         Device::factory()->create(['id' => 'clock-0002']);
+        $mine->grants()->create(['user_id' => $member->id, 'permission' => 'view']);
         app(DeviceStateStore::class)->put($mine->id, ['type' => 'state', 'temperature_c' => 22.1, 'next_alarm' => '07:00']);
 
-        $this->actingAs($user)->getJson('/api/devices')
+        $this->actingAs($member)->getJson('/api/devices')
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', 'clock-0001')
+            ->assertJsonPath('data.0.permissions', ['view'])
             ->assertJsonPath('data.0.type', 'clock')
             ->assertJsonPath('data.0.type_label', 'Clock station')
             ->assertJsonPath('data.0.online', true)
@@ -43,12 +45,22 @@ class DeviceTest extends TestCase
         $this->actingAs($user)->getJson('/api/devices')->assertJsonPath('data.0.online', false);
     }
 
-    public function test_other_users_devices_are_not_found(): void
+    public function test_devices_not_granted_to_a_member_are_not_found(): void
     {
         $other = Device::factory()->create();
+        $member = User::factory()->member()->create();
 
-        $this->actingAs(User::factory()->create())->getJson("/api/devices/{$other->id}")->assertNotFound();
-        $this->actingAs(User::factory()->create())->deleteJson("/api/devices/{$other->id}")->assertNotFound();
+        $this->actingAs($member)->getJson("/api/devices/{$other->id}")->assertNotFound();
+        $this->actingAs($member)->deleteJson("/api/devices/{$other->id}")->assertNotFound();
+    }
+
+    public function test_the_owner_sees_every_device_with_every_permission(): void
+    {
+        Device::factory()->count(2)->create();
+
+        $this->actingAs(User::factory()->create())->getJson('/api/devices')
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.permissions', ['view', 'control', 'alarms', 'settings']);
     }
 
     public function test_rename_saves_locally_and_pushes_to_device(): void

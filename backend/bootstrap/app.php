@@ -5,6 +5,8 @@ declare(strict_types=1);
 use App\Devices\Exceptions\DeviceException;
 use App\Devices\Exceptions\InvalidPairingCodeException;
 use App\Devices\Exceptions\PairingLockedException;
+use App\Exceptions\InvalidInvitationException;
+use App\Exceptions\RegistrationClosedException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -46,5 +48,18 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json($body, $e->status(), $headers);
         });
 
-        $exceptions->dontReport([DeviceException::class]);
+        $exceptions->render(fn (RegistrationClosedException $e) => response()->json(
+            ['message' => $e->getMessage(), 'code' => 'registration_closed'], 403,
+        ));
+
+        // Sign-up: a validation error on `invitation` (422); the public link lookup: 404.
+        $exceptions->render(fn (InvalidInvitationException $e, Request $request) => $request->is('api/auth/invitations/*')
+            ? response()->json(['message' => $e->getMessage(), 'code' => InvalidInvitationException::CODE], 404)
+            : response()->json([
+                'message' => $e->getMessage(),
+                'code' => InvalidInvitationException::CODE,
+                'errors' => ['invitation' => [$e->getMessage()]],
+            ], 422));
+
+        $exceptions->dontReport([DeviceException::class, RegistrationClosedException::class, InvalidInvitationException::class]);
     })->create();

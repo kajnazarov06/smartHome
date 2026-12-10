@@ -9,6 +9,7 @@ use App\Http\Requests\LoginRequest;
 use App\Http\Requests\RegisterRequest;
 use App\Http\Resources\UserResource;
 use App\Models\User;
+use App\Services\RegistrationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -22,20 +23,35 @@ use Illuminate\Validation\ValidationException;
  */
 class AuthController extends Controller
 {
-    /** Lets the UI decide between the sign-up and sign-in screen on first launch. */
+    public function __construct(private readonly RegistrationService $registration) {}
+
+    /**
+     * Lets the UI decide between the screens on first launch: no owner yet = owner sign-up,
+     * otherwise sign-in (or member sign-up when opened from an invitation link).
+     */
     public function status(): JsonResponse
     {
+        $hasOwner = $this->registration->ownerExists();
+
         return response()->json([
-            'has_users' => User::query()->exists(),
-            'registration_open' => $this->registrationOpen(),
+            'has_users' => $hasOwner || User::query()->exists(),
+            'has_owner' => $hasOwner,
+            'registration_open' => ! $hasOwner, // public sign-up = the owner only; members need an invitation
         ]);
     }
 
+    /**
+     * The first account becomes the owner. After that, sign-up needs `invitation` (the token from
+     * the owner's link) and creates a member: 403 without one, 422 `invitation` when it is unusable.
+     */
     public function register(RegisterRequest $request): JsonResponse
     {
-        abort_unless($this->registrationOpen(), 403, 'Registration is closed.');
+        $data = $request->safe()->except('invitation');
+        $token = $request->validated('invitation');
 
-        $user = User::query()->create($request->validated());
+        $user = is_string($token) && $token !== ''
+            ? $this->registration->registerMember($token, $data)
+            : $this->registration->registerOwner($data);
 
         // Sign the browser in right away. A request from outside the SPA origin has no session to sign into.
         if ($request->hasSession()) {
@@ -76,15 +92,6 @@ class AuthController extends Controller
     {
         // Explicit 200: JsonResource would answer 201 for a model created earlier in the same process.
         return UserResource::make($request->user())->response()->setStatusCode(200);
-    }
-
-    private function registrationOpen(): bool
-    {
-        return match (config('smarthome.registration')) {
-            'closed' => false,
-            'first_user' => ! User::query()->exists(),
-            default => true,
-        };
     }
 
     private function ensureNotRateLimited(LoginRequest $request): void

@@ -66,7 +66,7 @@ class DeviceEventHandler
         $state = $this->store->put($device->id, $state);
         $this->recordReadingIfDue($device, $state);
         $this->lights->applyState($device, $state); // switch boards, incl. the wall switch; no-op for other types
-        SafeBroadcast::dispatch(new DeviceStateUpdated($device->user_id, $device->id, $state));
+        SafeBroadcast::dispatch(new DeviceStateUpdated($device->id, $state));
     }
 
     public function handleAlarmRinging(Device $device, array $message): void
@@ -78,7 +78,7 @@ class DeviceEventHandler
                 ->where('device_id', $device->id)
                 ->where('device_alarm_id', (int) $message['id'])
                 ->value('id');
-            SafeBroadcast::dispatch(new AlarmRinging($device->user_id, $device->id, $alarmId));
+            SafeBroadcast::dispatch(new AlarmRinging($device->id, $alarmId));
         }
     }
 
@@ -95,7 +95,7 @@ class DeviceEventHandler
 
         if (($this->online[$device->id] ?? null) !== true) {
             $this->online[$device->id] = true;
-            SafeBroadcast::dispatch(new DeviceStatusChanged($device->user_id, $device->id, true, $now->toIso8601String()));
+            SafeBroadcast::dispatch(new DeviceStatusChanged($device->id, true, $now->toIso8601String()));
             $this->queueSync($device);
         }
     }
@@ -107,7 +107,7 @@ class DeviceEventHandler
             if (! $device->isOnline() && ($this->online[$device->id] ?? null) !== false) {
                 $this->online[$device->id] = false;
                 SafeBroadcast::dispatch(new DeviceStatusChanged(
-                    $device->user_id, $device->id, false, $device->last_seen_at?->toIso8601String(),
+                    $device->id, false, $device->last_seen_at?->toIso8601String(),
                 ));
             }
         }

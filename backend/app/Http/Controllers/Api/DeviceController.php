@@ -13,6 +13,7 @@ use App\Http\Requests\DeviceRenameRequest;
 use App\Http\Requests\DeviceSettingsRequest;
 use App\Http\Resources\DeviceResource;
 use App\Models\Device;
+use App\Services\DeviceAccess;
 use App\Services\DeviceSettingsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -25,11 +26,19 @@ class DeviceController extends Controller
         private readonly DeviceClient $client,
         private readonly DeviceStateStore $states,
         private readonly DeviceSettingsService $settings,
+        private readonly DeviceAccess $access,
     ) {}
 
+    /** Every device for the owner; the granted ones for a member. */
     public function index(Request $request): AnonymousResourceCollection
     {
-        return DeviceResource::collection($request->user()->devices()->orderBy('name')->get());
+        $user = $request->user();
+
+        // Only the signed-in user's grants: DeviceResource reads them for `permissions` without a query per device.
+        return DeviceResource::collection($this->access->devicesWith($user)
+            ->with(['grants' => fn ($grants) => $grants->where('user_id', $user->id)])
+            ->orderBy('name')
+            ->get());
     }
 
     public function show(Device $device): DeviceResource

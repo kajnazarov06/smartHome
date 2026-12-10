@@ -7,13 +7,12 @@ namespace App\Events;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 
-/** Live reading pushed to the owner's browser (Echo: `.device.state` on `users.{id}`). */
+/** Live reading pushed to the owner's browser (Echo: `.device.state` on `users.{id}` of everyone who can see the device). */
 class DeviceStateUpdated implements ShouldBroadcastNow
 {
-    use BroadcastsToUser, Dispatchable;
+    use BroadcastsToDeviceViewers, Dispatchable;
 
     public function __construct(
-        public readonly int $userId,
         public readonly string $deviceId,
         public readonly array $state,
     ) {}

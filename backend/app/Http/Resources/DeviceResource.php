@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Resources;
 
 use App\Devices\DeviceStateStore;
+use App\Enums\DevicePermission;
 use App\Models\Device;
+use App\Services\DeviceAccess;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -36,8 +38,18 @@ class DeviceResource extends JsonResource
             ...$this->settingsFields(),
             'state' => $state,
             'next_alarm' => $state['next_alarm'] ?? null,
+            // What the signed-in user may do here (the UI hides the rest); empty outside a request.
+            'permissions' => $this->permissionsFor($request),
             'created_at' => $this->created_at?->toIso8601String(),
         ];
+    }
+
+    /** @return list<string> */
+    private function permissionsFor(Request $request): array
+    {
+        $user = $request->user();
+
+        return $user === null ? [] : DevicePermission::values(app(DeviceAccess::class)->permissionsOn($user, $this->resource));
     }
 
     /** Desired settings and their sync status; also broadcast as `.device.settings`. */

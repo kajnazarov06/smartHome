@@ -8,12 +8,14 @@ use App\Devices\DeviceClient;
 use App\Devices\Discovery\DiscoveredDevice;
 use App\Devices\Exceptions\DeviceException;
 use App\Devices\Exceptions\DeviceUnreachableException;
+use App\Enums\DevicePermission;
 use App\Enums\DeviceType;
 use App\Events\LightStateUpdated;
 use App\Models\Device;
 use App\Models\Light;
 use App\Models\User;
 use App\Support\SafeBroadcast;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Log;
 
@@ -27,7 +29,10 @@ use Illuminate\Support\Facades\Log;
  */
 class LightService
 {
-    public function __construct(private readonly DeviceClient $client) {}
+    public function __construct(
+        private readonly DeviceClient $client,
+        private readonly DeviceAccess $access,
+    ) {}
 
     /**
      * Sets up a freshly paired switch board from its `/api/info`: stores its relay count (1 when it
@@ -79,14 +84,15 @@ class LightService
     }
 
     /**
-     * Turns off every light that is on, board by board. Offline boards are skipped and a board that
-     * fails is logged; the result is every light of the user as the backend now knows it.
+     * Turns off every light that is on and that the user may control, board by board. Offline boards
+     * are skipped and a board that fails is logged; the result is every light the user can see,
+     * as the backend now knows it.
      *
      * @return Collection<int, Light>
      */
     public function allOff(User $user): Collection
     {
-        $lights = $user->lights()->with('device')->where('is_on', true)->get();
+        $lights = $this->lightsOf($user, DevicePermission::Control)->with('device')->where('is_on', true)->get();
 
         foreach ($lights as $light) {
             if (! $light->device->isOnline()) {
@@ -110,10 +116,24 @@ class LightService
         $this->client->identifyChannel($this->reachableBoard($light), $light->channel);
     }
 
-    /** @return Collection<int, Light> */
+    /**
+     * The lights of every switch board the user may see.
+     *
+     * @return Collection<int, Light>
+     */
     public function forUser(User $user): Collection
     {
-        return $user->lights()->orderBy('devices.name')->orderBy('lights.device_id')->orderBy('lights.channel')->get();
+        return $this->lightsOf($user)
+            ->select('lights.*')
+            ->join('devices', 'devices.id', '=', 'lights.device_id')
+            ->orderBy('devices.name')->orderBy('lights.device_id')->orderBy('lights.channel')
+            ->get();
+    }
+
+    /** @return Builder<Light> */
+    private function lightsOf(User $user, DevicePermission $permission = DevicePermission::View): Builder
+    {
+        return Light::query()->whereIn('lights.device_id', $this->access->devicesWith($user, $permission)->select('devices.id'));
     }
 
     /**
@@ -140,7 +160,7 @@ class LightService
 
         foreach ($changed as $light) {
             $light->forceFill(['is_on' => $reported[$light->channel]])->save();
-            SafeBroadcast::dispatch(new LightStateUpdated($device->user_id, $light));
+            SafeBroadcast::dispatch(new LightStateUpdated($light));
         }
     }
 
@@ -165,6 +185,6 @@ class LightService
 
     private function broadcast(Light $light): void
     {
-        SafeBroadcast::dispatch(new LightStateUpdated($light->loadMissing('device')->device->user_id, $light));
+        SafeBroadcast::dispatch(new LightStateUpdated($light));
     }
 }
